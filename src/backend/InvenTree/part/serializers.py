@@ -2063,7 +2063,6 @@ class PartReorderSerializer(
             'available_stock',
             'total_stock',
             'shortage_quantity',
-            'default_supplier',
             'supplier_name',
             'supplier_sku',
             'supplier_link',
@@ -2116,6 +2115,8 @@ class PartReorderSerializer(
     category_path = serializers.CharField(
         source='category_path', read_only=True, allow_null=True, label=_('Category Path')
     )
+
+    thumbnail = serializers.CharField(source='get_thumbnail_url', read_only=True, label=_('Thumbnail'))
 
     total_stock = serializers.FloatField(read_only=True, label=_('Total Stock'))
 

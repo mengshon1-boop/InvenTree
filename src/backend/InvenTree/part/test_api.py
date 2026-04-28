@@ -3509,7 +3509,7 @@ class PartReorderTest(PartAPITestBase):
 
         required_fields = [
             'pk', 'name', 'IPN', 'description', 'category', 'category_name',
-            'category_path', 'active', 'minimum_stock', 'units',
+            'category_path', 'active', 'minimum_stock', 'units', 'thumbnail',
             'available_stock', 'total_stock', 'shortage_quantity',
             'supplier_name', 'supplier_sku', 'supplier_link'
         ]
