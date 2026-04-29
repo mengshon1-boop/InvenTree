@@ -24,12 +24,14 @@ import { type JSX, Suspense, useEffect, useMemo, useState } from 'react';
 
 import { ActionButton } from '@lib/components/ActionButton';
 import { ApiEndpoints } from '@lib/enums/ApiEndpoints';
+import { UserRoles } from '@lib/enums/Roles';
 import { ModelType } from '@lib/enums/ModelType';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../App';
 import RemoveRowButton from '../components/buttons/RemoveRowButton';
 import { StandaloneField } from '../components/forms/StandaloneField';
+import { useUserState } from '../states/UserState';
 
 import { apiUrl } from '@lib/functions/Api';
 import { getDetailUrl } from '@lib/functions/Navigation';
@@ -82,6 +84,7 @@ export function useStockFields({
   pricing?: { [priceBreak: number]: [number, string] };
 }): ApiFormFieldSet {
   const globalSettings = useGlobalSettingsState();
+  const user = useUserState();
 
   // Keep track of the "part" instance
   const [partInstance, setPartInstance] = useState<any>({});
@@ -257,6 +260,10 @@ export function useStockFields({
       purchase_price: {
         icon: <IconCurrencyDollar />,
         value: purchasePrice,
+        disabled:
+          !create &&
+          !user.hasChangeRole(UserRoles.purchase_order) &&
+          !user.hasChangeRole(UserRoles.admin),
         onValueChange: (value) => {
           setPurchasePrice(value);
         }
@@ -265,6 +272,10 @@ export function useStockFields({
         icon: <IconCoins />,
         default: globalSettings.getSetting('INVENTREE_DEFAULT_CURRENCY'),
         value: purchasePriceCurrency,
+        disabled:
+          !create &&
+          !user.hasChangeRole(UserRoles.purchase_order) &&
+          !user.hasChangeRole(UserRoles.admin),
         onValueChange: (value) => {
           setPurchasePriceCurrency(value);
         }
@@ -304,7 +315,8 @@ export function useStockFields({
     purchasePriceCurrency,
     serialGenerator.result,
     batchGenerator.result,
-    create
+    create,
+    user
   ]);
 }
 
