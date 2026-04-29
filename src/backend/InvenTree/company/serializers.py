@@ -594,6 +594,29 @@ class SupplierPriceBreakSerializer(
 
         return queryset
 
+    def validate(self, data):
+        """Validate price break data before saving.
+
+        Rules:
+        - Quantity must be greater than 0
+        - No duplicate quantities for the same part
+        - For the same currency, price should not increase as quantity increases
+        """
+        data = super().validate(data)
+
+        if self.instance is None:
+            instance = SupplierPriceBreak(**data)
+        else:
+            instance = self.instance
+            for attr, value in data.items():
+                setattr(instance, attr, value)
+
+        errors = instance.validate_price_breaks()
+        if errors:
+            raise serializers.ValidationError(errors)
+
+        return data
+
     supplier_detail = OptionalField(
         serializer_class=CompanyBriefSerializer,
         serializer_kwargs={
