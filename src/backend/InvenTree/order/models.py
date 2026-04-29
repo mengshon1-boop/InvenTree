@@ -1031,15 +1031,34 @@ class PurchaseOrder(TotalPriceMixin, Order):
 
         # Validate quantities before processing
         # First, aggregate quantities for each line item
+        line_item_counts = {}
         line_item_quantities = {}
         for item in items:
             line_item = item['line_item']
             quantity = item.get('quantity', Decimal('0'))
 
+            if line_item.pk in line_item_counts:
+                line_item_counts[line_item.pk] += 1
+            else:
+                line_item_counts[line_item.pk] = 1
+
             if line_item.pk in line_item_quantities:
                 line_item_quantities[line_item.pk] += quantity
             else:
                 line_item_quantities[line_item.pk] = quantity
+
+        duplicate_line_items = [pk for pk, count in line_item_counts.items() if count > 1]
+        if duplicate_line_items:
+            duplicate_info = ', '.join([
+                f'Line item {pk} (appears {line_item_counts[pk]} times)'
+                for pk in duplicate_line_items
+            ])
+            raise ValidationError({
+                'line_item': _(
+                    f'Duplicate line items detected. {duplicate_info}. '
+                    f'Each line item should appear only once.'
+                )
+            })
 
         # Now validate each line item's total quantity
         for line_item_pk, total_quantity in line_item_quantities.items():
