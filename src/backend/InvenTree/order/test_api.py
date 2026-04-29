@@ -2434,12 +2434,14 @@ class SalesOrderAllocateTest(OrderTest):
         self.assertIn('Duplicate stock items found', str(response.data['items']))
         self.assertEqual(self.order.stock_allocations.count(), 0)
 
-    def test_aggregate_quantity_exceeds_available(self):
-        """Test that aggregate quantity for the same stock item exceeding available is rejected.
+    def test_single_item_exceeds_available_with_existing_allocation(self):
+        """Test that allocation quantity exceeding available (considering existing allocations) is rejected.
 
-        This tests the scenario where multiple items in the same request reference the
-        same stock item, but with different line items (if allowed), and the total
-        quantity exceeds the available quantity.
+        This tests the scenario where:
+        - A stock item has 100 units total
+        - 60 units are already allocated
+        - Available quantity is 40
+        - Requesting 50 units should be rejected
         """
         line = self.order.lines.first()
         part = line.part
@@ -2455,31 +2457,24 @@ class SalesOrderAllocateTest(OrderTest):
         stock_item.refresh_from_db()
         self.assertEqual(stock_item.unallocated_quantity(), 40)
 
-        other_lines = list(self.order.lines.exclude(pk=line.pk))
-        if other_lines:
-            other_line = other_lines[0]
-            data = {
-                'items': [
-                    {
-                        'line_item': line.pk,
-                        'stock_item': stock_item.pk,
-                        'quantity': 25,
-                    },
-                    {
-                        'line_item': other_line.pk,
-                        'stock_item': stock_item.pk,
-                        'quantity': 25,
-                    },
-                ],
-                'shipment': self.shipment.pk,
-            }
+        data = {
+            'items': [
+                {
+                    'line_item': line.pk,
+                    'stock_item': stock_item.pk,
+                    'quantity': 50,
+                },
+            ],
+            'shipment': self.shipment.pk,
+        }
 
-            response = self.post(self.url, data, expected_code=400)
+        response = self.post(self.url, data, expected_code=400)
 
-            self.assertIn('exceeds available quantity', str(response.data['items']))
+        self.assertIn('Available quantity', str(response.data['items']))
+        self.assertIn('40', str(response.data['items']))
 
-            allocation_count = self.order.stock_allocations.count()
-            self.assertEqual(allocation_count, 1)
+        allocation_count = self.order.stock_allocations.count()
+        self.assertEqual(allocation_count, 1)
 
     def test_partial_allocation_still_works(self):
         """Test that normal partial allocations still work correctly."""
