@@ -1030,6 +1030,66 @@ class SupplierPriceBreak(common.models.PriceBreak):
         """Return the API URL associated with the SupplierPriceBreak model."""
         return reverse('api-part-supplier-price-list')
 
+    def clean(self):
+        """Validate the SupplierPriceBreak instance.
+
+        Rules:
+        - Quantity must be greater than 0
+        - No duplicate quantities for the same part and currency
+        - For the same currency, price should not increase as quantity increases
+        """
+        super().clean()
+
+        if self.quantity <= 0:
+            raise ValidationError({
+                'quantity': _('Quantity must be greater than zero')
+            })
+
+        if not self.part or not self.price:
+            return
+
+        current_currency = self.price_currency
+        current_amount = self.price.amount
+
+        existing_breaks = SupplierPriceBreak.objects.filter(
+            part=self.part
+        ).exclude(pk=self.pk)
+
+        for pb in existing_breaks:
+            if pb.quantity == self.quantity:
+                raise ValidationError({
+                    'quantity': _(f'Quantity {self.quantity} already exists for this supplier part')
+                })
+
+        same_currency_breaks = [
+            pb for pb in existing_breaks
+            if pb.price and pb.price_currency == current_currency
+        ]
+
+        all_breaks = same_currency_breaks + [self]
+        all_breaks_sorted = sorted(all_breaks, key=lambda x: x.quantity)
+
+        for i in range(1, len(all_breaks_sorted)):
+            prev_break = all_breaks_sorted[i - 1]
+            curr_break = all_breaks_sorted[i]
+
+            prev_amount = prev_break.price.amount
+            curr_amount = curr_break.price.amount
+
+            if curr_amount > prev_amount:
+                raise ValidationError({
+                    'price': _(
+                        f'Price at quantity {curr_break.quantity} ({curr_amount} {current_currency}) '
+                        f'cannot be higher than price at smaller quantity {prev_break.quantity} '
+                        f'({prev_amount} {current_currency})'
+                    )
+                })
+
+    def save(self, *args, **kwargs):
+        """Ensure validation is performed before saving."""
+        self.clean()
+        super().save(*args, **kwargs)
+
     part = models.ForeignKey(
         SupplierPart,
         on_delete=models.CASCADE,
