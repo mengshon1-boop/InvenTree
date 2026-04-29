@@ -2584,30 +2584,16 @@ class SalesOrderAllocation(models.Model):
 
         # Ensure that we do not 'over allocate' a stock item
         build_allocation_count = self.item.build_allocation_count()
-        
-        if self.pk:
-            sales_allocation_count = self.item.sales_order_allocation_count(
-                exclude_allocations={'pk': self.pk}
-            )
-        else:
-            sales_allocation_count = self.item.sales_order_allocation_count()
+        sales_allocation_count = self.item.sales_order_allocation_count(
+            exclude_allocations={'pk': self.pk}
+        )
 
         total_allocation = (
             build_allocation_count + sales_allocation_count + self.quantity
         )
 
-        available_quantity = self.item.quantity - (build_allocation_count + sales_allocation_count)
-
         if total_allocation > self.item.quantity:
-            errors['quantity'] = _(
-                'Cannot allocate %(requested)s units. Only %(available)s units available '
-                'for stock item %(item)s. Already allocated: %(allocated)s units.'
-            ) % {
-                'requested': self.quantity,
-                'available': available_quantity,
-                'item': self.item.pk,
-                'allocated': build_allocation_count + sales_allocation_count,
-            }
+            errors['quantity'] = _('Stock item is over-allocated')
 
         if self.quantity <= 0:
             errors['quantity'] = _('Allocation quantity must be greater than zero')
@@ -2661,47 +2647,6 @@ class SalesOrderAllocation(models.Model):
         verbose_name=_('Quantity'),
         help_text=_('Enter stock allocation quantity'),
     )
-
-    @transaction.atomic
-    def save(self, *args, **kwargs):
-        """Custom save method with database-level locking to prevent over-allocation.
-
-        This method uses select_for_update() to lock the StockItem record,
-        ensuring that concurrent allocations cannot exceed available stock.
-        """
-        if not self.item_id:
-            super().save(*args, **kwargs)
-            return
-
-        from stock.models import StockItem
-
-        stock_item = StockItem.objects.select_for_update().get(pk=self.item_id)
-
-        build_allocation_count = stock_item.build_allocation_count()
-        sales_allocation_count = stock_item.sales_order_allocation_count(
-            exclude_allocations={'pk': self.pk} if self.pk else None
-        )
-
-        total_allocation = (
-            build_allocation_count + sales_allocation_count + self.quantity
-        )
-
-        available_quantity = stock_item.quantity - (build_allocation_count + sales_allocation_count)
-
-        if total_allocation > stock_item.quantity:
-            raise ValidationError({
-                'quantity': _(
-                    'Cannot allocate %(requested)s units. Only %(available)s units available '
-                    'for stock item %(item)s. Already allocated: %(allocated)s units.'
-                ) % {
-                    'requested': self.quantity,
-                    'available': available_quantity,
-                    'item': stock_item.pk,
-                    'allocated': build_allocation_count + sales_allocation_count,
-                }
-            })
-
-        super().save(*args, **kwargs)
 
     def get_location(self):
         """Return the <pk> value of the location associated with this allocation."""
