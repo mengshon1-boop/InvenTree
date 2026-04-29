@@ -3027,3 +3027,180 @@ class StockItemPurchasePricePermissionTest(InvenTreeAPITestCase):
 
         stock_item.refresh_from_db()
         self.assertEqual(stock_item.quantity, initial_quantity + 10)
+
+    def test_stock_user_cannot_create_with_purchase_price(self):
+        """Test that a user with only stock.add permission cannot set purchase_price when creating stock item."""
+        self.clearRoles()
+        self.assignRole('stock.add')
+        self.assignRole('stock.change')
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+                'purchase_price': 99.99,
+            },
+            expected_code=400,
+        )
+
+        self.assertIn(
+            'You do not have permission to modify purchase price',
+            str(response.data),
+        )
+
+    def test_stock_user_cannot_create_with_purchase_price_currency(self):
+        """Test that a user with only stock.add permission cannot set purchase_price_currency when creating stock item."""
+        self.clearRoles()
+        self.assignRole('stock.add')
+        self.assignRole('stock.change')
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+                'purchase_price_currency': 'EUR',
+            },
+            expected_code=400,
+        )
+
+        self.assertIn(
+            'You do not have permission to modify purchase price',
+            str(response.data),
+        )
+
+    def test_stock_user_can_create_without_purchase_price(self):
+        """Test that a user with stock.add permission can create stock item without purchase_price."""
+        self.clearRoles()
+        self.assignRole('stock.add')
+        self.assignRole('stock.change')
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+            },
+            expected_code=201,
+        )
+
+        self.assertEqual(response.data[0]['quantity'], 10)
+        self.assertIsNone(response.data[0]['purchase_price'])
+
+    def test_purchase_order_user_can_create_with_purchase_price(self):
+        """Test that a user with purchase_order.change permission can set purchase_price when creating stock item."""
+        self.clearRoles()
+        self.assignRole('stock.add')
+        self.assignRole('stock.change')
+        self.assignRole('purchase_order.change')
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+                'purchase_price': 50.50,
+                'purchase_price_currency': 'GBP',
+            },
+            expected_code=201,
+        )
+
+        self.assertEqual(response.data[0]['quantity'], 10)
+        self.assertAlmostEqual(response.data[0]['purchase_price'], 50.50, 3)
+        self.assertEqual(response.data[0]['purchase_price_currency'], 'GBP')
+
+    def test_admin_user_can_create_with_purchase_price(self):
+        """Test that a user with admin.change permission can set purchase_price when creating stock item."""
+        self.clearRoles()
+        self.assignRole('stock.add')
+        self.assignRole('stock.change')
+        self.assignRole('admin.change')
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+                'purchase_price': 75.25,
+            },
+            expected_code=201,
+        )
+
+        self.assertEqual(response.data[0]['quantity'], 10)
+        self.assertAlmostEqual(response.data[0]['purchase_price'], 75.25, 3)
+
+    def test_superuser_can_create_with_purchase_price(self):
+        """Test that a superuser can set purchase_price when creating stock item."""
+        self.clearRoles()
+
+        self.user.is_superuser = True
+        self.user.save()
+
+        list_url = reverse('api-stock-list')
+
+        response = self.post(
+            list_url,
+            {
+                'part': 1,
+                'location': 1,
+                'quantity': 10,
+                'purchase_price': 123.45,
+            },
+            expected_code=201,
+        )
+
+        self.assertEqual(response.data[0]['quantity'], 10)
+        self.assertAlmostEqual(response.data[0]['purchase_price'], 123.45, 3)
+
+    def test_stock_add_ignores_purchase_price(self):
+        """Test that stock-add endpoint ignores purchase_price in request (does not modify it).
+
+        This confirms that stock adjustment operations (add/remove/transfer/count)
+        do not process purchase_price fields, so they cannot bypass the permission controls.
+        """
+        self.clearRoles()
+        self.assignRole('stock.change')
+        self.assignRole('stock.add')
+
+        stock_item = StockItem.objects.get(pk=1)
+        initial_price = stock_item.purchase_price
+        initial_quantity = stock_item.quantity
+
+        add_url = reverse('api-stock-add')
+
+        self.post(
+            add_url,
+            {
+                'items': [
+                    {
+                        'item': stock_item.pk,
+                        'quantity': 5,
+                        'purchase_price': 999.99,
+                        'purchase_price_currency': 'USD',
+                    }
+                ],
+                'notes': 'Test add stock with purchase_price in request',
+            },
+            expected_code=201,
+        )
+
+        stock_item.refresh_from_db()
+
+        self.assertEqual(stock_item.quantity, initial_quantity + 5)
+        self.assertEqual(stock_item.purchase_price, initial_price)
