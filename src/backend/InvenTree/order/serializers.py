@@ -1017,16 +1017,35 @@ class PurchaseOrderReceiveSerializer(serializers.Serializer):
                 _('Purchase order must be placed before items can be received')
             )
 
+        line_item_counts = {}
         line_item_quantities = {}
 
         for item in items:
             line = item['line_item']
             quantity = item.get('quantity', Decimal('0'))
 
+            if line.pk in line_item_counts:
+                line_item_counts[line.pk] += 1
+            else:
+                line_item_counts[line.pk] = 1
+
             if line.pk in line_item_quantities:
                 line_item_quantities[line.pk] += quantity
             else:
                 line_item_quantities[line.pk] = quantity
+
+        duplicate_line_items = [pk for pk, count in line_item_counts.items() if count > 1]
+        if duplicate_line_items:
+            duplicate_info = ', '.join([
+                f'Line item {pk} (appears {line_item_counts[pk]} times)'
+                for pk in duplicate_line_items
+            ])
+            raise ValidationError({
+                'items': _(
+                    f'Duplicate line items detected in request. {duplicate_info}. '
+                    f'Each line item should appear only once per receive request.'
+                )
+            })
 
         for line_item_pk, total_quantity in line_item_quantities.items():
             line_item = order.lines.filter(pk=line_item_pk).first()

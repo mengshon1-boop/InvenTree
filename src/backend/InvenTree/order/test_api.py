@@ -1435,8 +1435,8 @@ class PurchaseOrderReceiveTest(OrderTest):
         line.refresh_from_db()
         self.assertEqual(line.received, 0)
 
-    def test_receive_duplicate_line_items_aggregate(self):
-        """Test that duplicate line items in the same request are aggregated and validated."""
+    def test_receive_duplicate_line_items_detected(self):
+        """Test that duplicate line items in the same request are explicitly detected and rejected."""
         line = models.PurchaseOrderLineItem.objects.get(pk=1)
 
         self.assertEqual(line.received, 0)
@@ -1444,20 +1444,44 @@ class PurchaseOrderReceiveTest(OrderTest):
 
         test_data = {
             'items': [
-                {'line_item': line.pk, 'quantity': 60},
-                {'line_item': line.pk, 'quantity': 50},
+                {'line_item': line.pk, 'quantity': 30},
+                {'line_item': line.pk, 'quantity': 20},
             ],
             'location': 1,
         }
 
         response = self.post(self.url, test_data, expected_code=400)
 
-        self.assertIn('Cannot receive more items than remaining', str(response.data))
-        self.assertIn('Remaining: 100', str(response.data))
-        self.assertIn('Requested: 110', str(response.data))
+        self.assertIn('Duplicate line items detected', str(response.data))
+        self.assertIn('Line item 1 (appears 2 times)', str(response.data))
+        self.assertIn('Each line item should appear only once', str(response.data))
 
         line.refresh_from_db()
         self.assertEqual(line.received, 0)
+
+    def test_receive_duplicate_line_items_multiple(self):
+        """Test detection of multiple duplicate line items in the same request."""
+        line_1 = models.PurchaseOrderLineItem.objects.get(pk=1)
+        line_2 = models.PurchaseOrderLineItem.objects.get(pk=2)
+
+        test_data = {
+            'items': [
+                {'line_item': line_1.pk, 'quantity': 10},
+                {'line_item': line_2.pk, 'quantity': 20},
+                {'line_item': line_1.pk, 'quantity': 5},
+            ],
+            'location': 1,
+        }
+
+        response = self.post(self.url, test_data, expected_code=400)
+
+        self.assertIn('Duplicate line items detected', str(response.data))
+        self.assertIn('Line item 1 (appears 2 times)', str(response.data))
+
+        line_1.refresh_from_db()
+        line_2.refresh_from_db()
+        self.assertEqual(line_1.received, 0)
+        self.assertEqual(line_2.received, 50)
 
     def test_receive_partial_then_excess(self):
         """Test partial receipt, then trying to receive more than remaining."""
