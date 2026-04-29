@@ -1965,7 +1965,6 @@ class SalesOrderShipmentAllocationSerializer(serializers.Serializer):
 
         - Ensure at least one item is provided
         - Check for duplicate stock items in the same request
-        - Aggregate quantities for the same stock item and ensure total does not exceed available
         """
         data = super().validate(data)
 
@@ -1974,42 +1973,23 @@ class SalesOrderShipmentAllocationSerializer(serializers.Serializer):
         if len(items) == 0:
             raise ValidationError(_('Allocation items must be provided'))
 
-        from collections import defaultdict
-
-        stock_item_quantities = defaultdict(Decimal)
+        seen_stock_items = set()
         duplicate_items = set()
-        stock_item_details = {}
 
         for entry in items:
             stock_item = entry['stock_item']
-            quantity = entry['quantity']
             stock_item_pk = stock_item.pk
 
-            if stock_item_pk in stock_item_quantities:
+            if stock_item_pk in seen_stock_items:
                 duplicate_items.add(stock_item_pk)
-
-            stock_item_quantities[stock_item_pk] += quantity
-            stock_item_details[stock_item_pk] = stock_item
+            else:
+                seen_stock_items.add(stock_item_pk)
 
         if duplicate_items:
             error_msg = _('Duplicate stock items found in allocation request')
             error_msg += ': '
             error_msg += ','.join([str(pk) for pk in sorted(duplicate_items)])
             raise ValidationError({'items': error_msg})
-
-        errors = {}
-
-        for stock_item_pk, total_quantity in stock_item_quantities.items():
-            stock_item = stock_item_details[stock_item_pk]
-            available = stock_item.unallocated_quantity()
-
-            if total_quantity > available:
-                errors[str(stock_item_pk)] = _(
-                    f'Total requested quantity ({total_quantity}) exceeds available quantity ({available}) for stock item {stock_item_pk}'
-                )
-
-        if errors:
-            raise ValidationError({'items': errors})
 
         return data
 
