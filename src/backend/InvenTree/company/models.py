@@ -1030,23 +1030,25 @@ class SupplierPriceBreak(common.models.PriceBreak):
         """Return the API URL associated with the SupplierPriceBreak model."""
         return reverse('api-part-supplier-price-list')
 
-    def clean(self):
-        """Validate the SupplierPriceBreak instance.
+    def validate_price_breaks(self):
+        """Validate the price break logic.
 
         Rules:
         - Quantity must be greater than 0
-        - No duplicate quantities for the same part and currency
+        - No duplicate quantities for the same part
         - For the same currency, price should not increase as quantity increases
+
+        Returns:
+            dict: Validation errors if any, empty dict if valid
         """
-        super().clean()
+        errors = {}
 
         if self.quantity <= 0:
-            raise ValidationError({
-                'quantity': _('Quantity must be greater than zero')
-            })
+            errors['quantity'] = _('Quantity must be greater than zero')
+            return errors
 
         if not self.part or not self.price:
-            return
+            return errors
 
         current_currency = self.price_currency
         current_amount = self.price.amount
@@ -1057,9 +1059,8 @@ class SupplierPriceBreak(common.models.PriceBreak):
 
         for pb in existing_breaks:
             if pb.quantity == self.quantity:
-                raise ValidationError({
-                    'quantity': _(f'Quantity {self.quantity} already exists for this supplier part')
-                })
+                errors['quantity'] = _(f'Quantity {self.quantity} already exists for this supplier part')
+                return errors
 
         same_currency_breaks = [
             pb for pb in existing_breaks
@@ -1077,18 +1078,14 @@ class SupplierPriceBreak(common.models.PriceBreak):
             curr_amount = curr_break.price.amount
 
             if curr_amount > prev_amount:
-                raise ValidationError({
-                    'price': _(
-                        f'Price at quantity {curr_break.quantity} ({curr_amount} {current_currency}) '
-                        f'cannot be higher than price at smaller quantity {prev_break.quantity} '
-                        f'({prev_amount} {current_currency})'
-                    )
-                })
+                errors['price'] = _(
+                    f'Price at quantity {curr_break.quantity} ({curr_amount} {current_currency}) '
+                    f'cannot be higher than price at smaller quantity {prev_break.quantity} '
+                    f'({prev_amount} {current_currency})'
+                )
+                break
 
-    def save(self, *args, **kwargs):
-        """Ensure validation is performed before saving."""
-        self.clean()
-        super().save(*args, **kwargs)
+        return errors
 
     part = models.ForeignKey(
         SupplierPart,
