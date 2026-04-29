@@ -39,6 +39,7 @@ from InvenTree.serializers import (
     OptionalField,
 )
 from order.status_codes import (
+    PurchaseOrderStatus,
     PurchaseOrderStatusGroups,
     ReturnOrderLineStatus,
     ReturnOrderStatus,
@@ -989,8 +990,11 @@ class PurchaseOrderReceiveSerializer(serializers.Serializer):
     def validate(self, data):
         """Custom validation for the serializer.
 
+        - Ensure order can be received against
         - Ensure line items are provided
         - Check that a location is specified
+        - Validate receipt quantities do not exceed remaining
+        - Check for duplicate line items
         """
         super().validate(data)
 
@@ -1001,6 +1005,43 @@ class PurchaseOrderReceiveSerializer(serializers.Serializer):
 
         if len(items) == 0:
             raise ValidationError(_('Line items must be provided'))
+
+        if order.status == PurchaseOrderStatus.COMPLETE.value:
+            raise ValidationError(_('Purchase order is already complete'))
+        elif order.status == PurchaseOrderStatus.CANCELLED.value:
+            raise ValidationError(_('Purchase order has been cancelled'))
+        elif order.status in PurchaseOrderStatusGroups.FAILED:
+            raise ValidationError(_('Purchase order cannot be received in current status'))
+        elif order.status != PurchaseOrderStatus.PLACED.value:
+            raise ValidationError(
+                _('Purchase order must be placed before items can be received')
+            )
+
+        line_item_quantities = {}
+
+        for item in items:
+            line = item['line_item']
+            quantity = item.get('quantity', Decimal('0'))
+
+            if line.pk in line_item_quantities:
+                line_item_quantities[line.pk] += quantity
+            else:
+                line_item_quantities[line.pk] = quantity
+
+        for line_item_pk, total_quantity in line_item_quantities.items():
+            line_item = order.lines.filter(pk=line_item_pk).first()
+            if not line_item:
+                continue
+
+            remaining = line_item.remaining()
+
+            if total_quantity > remaining:
+                raise ValidationError({
+                    'items': _(
+                        f'Cannot receive more items than remaining for line item {line_item_pk}. '
+                        f'Remaining: {remaining}, Requested: {total_quantity}'
+                    )
+                })
 
         # Ensure barcodes are unique
         unique_barcodes = set()

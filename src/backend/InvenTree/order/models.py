@@ -980,9 +980,15 @@ class PurchaseOrder(TotalPriceMixin, Order):
             serials: Optional list of serial numbers (optional)
             note: Optional notes for the item (optional)
         """
-        if self.status != PurchaseOrderStatus.PLACED:
+        if self.status == PurchaseOrderStatus.COMPLETE:
+            raise ValidationError(_('Purchase order is already complete'))
+        elif self.status == PurchaseOrderStatus.CANCELLED:
+            raise ValidationError(_('Purchase order has been cancelled'))
+        elif self.status in PurchaseOrderStatusGroups.FAILED:
+            raise ValidationError(_('Purchase order cannot be received in current status'))
+        elif self.status != PurchaseOrderStatus.PLACED:
             raise ValidationError(
-                "Lines can only be received against an order marked as 'PLACED'"
+                _('Purchase order must be placed before items can be received')
             )
 
         # List of stock items which have been created
@@ -1022,6 +1028,34 @@ class PurchaseOrder(TotalPriceMixin, Order):
 
             if not line_item.part or not line_item.part.part:
                 raise ValidationError({_('Line item is missing a linked part')})
+
+        # Validate quantities before processing
+        # First, aggregate quantities for each line item
+        line_item_quantities = {}
+        for item in items:
+            line_item = item['line_item']
+            quantity = item.get('quantity', Decimal('0'))
+
+            if line_item.pk in line_item_quantities:
+                line_item_quantities[line_item.pk] += quantity
+            else:
+                line_item_quantities[line_item.pk] = quantity
+
+        # Now validate each line item's total quantity
+        for line_item_pk, total_quantity in line_item_quantities.items():
+            line_item = line_item_map.get(line_item_pk)
+            if not line_item:
+                continue
+
+            remaining = line_item.remaining()
+
+            if total_quantity > remaining:
+                raise ValidationError({
+                    'quantity': _(
+                        f'Cannot receive more items than remaining. '
+                        f'Line item {line_item_pk}: Remaining = {remaining}, Requested = {total_quantity}'
+                    )
+                })
 
         for item in items:
             # Extract required information
