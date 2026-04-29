@@ -261,7 +261,6 @@ export function useStockFields({
         icon: <IconCurrencyDollar />,
         value: purchasePrice,
         disabled:
-          !create &&
           !user.hasChangeRole(UserRoles.purchase_order) &&
           !user.hasChangeRole(UserRoles.admin),
         onValueChange: (value) => {
@@ -273,7 +272,6 @@ export function useStockFields({
         default: globalSettings.getSetting('INVENTREE_DEFAULT_CURRENCY'),
         value: purchasePriceCurrency,
         disabled:
-          !create &&
           !user.hasChangeRole(UserRoles.purchase_order) &&
           !user.hasChangeRole(UserRoles.admin),
         onValueChange: (value) => {
