@@ -1377,6 +1377,172 @@ class PurchaseOrderReceiveTest(OrderTest):
         line.refresh_from_db()
         self.assertEqual(line.received, line.quantity)
 
+    def test_receive_order_status_validation(self):
+        """Test that items cannot be received against orders in invalid status."""
+        order = models.PurchaseOrder.objects.get(pk=1)
+
+        line = models.PurchaseOrderLineItem.objects.get(pk=1)
+
+        test_data = {
+            'items': [{'line_item': line.pk, 'quantity': 10}],
+            'location': 1,
+        }
+
+        order.status = PurchaseOrderStatus.COMPLETE.value
+        order.save()
+        response = self.post(self.url, test_data, expected_code=400)
+        self.assertIn('already complete', str(response.data))
+
+        order.status = PurchaseOrderStatus.CANCELLED.value
+        order.save()
+        response = self.post(self.url, test_data, expected_code=400)
+        self.assertIn('has been cancelled', str(response.data))
+
+        order.status = PurchaseOrderStatus.LOST.value
+        order.save()
+        response = self.post(self.url, test_data, expected_code=400)
+        self.assertIn('cannot be received in current status', str(response.data))
+
+        order.status = PurchaseOrderStatus.PENDING.value
+        order.save()
+        response = self.post(self.url, test_data, expected_code=400)
+        self.assertIn('must be placed before items can be received', str(response.data))
+
+        order.status = PurchaseOrderStatus.PLACED.value
+        order.save()
+        self.post(self.url, test_data, expected_code=201)
+
+    def test_receive_quantity_exceeds_remaining(self):
+        """Test that receipt quantity cannot exceed remaining quantity."""
+        line = models.PurchaseOrderLineItem.objects.get(pk=1)
+
+        self.assertEqual(line.received, 0)
+        self.assertEqual(line.remaining(), line.quantity)
+
+        excess_quantity = line.quantity + 10
+
+        test_data = {
+            'items': [{'line_item': line.pk, 'quantity': excess_quantity}],
+            'location': 1,
+        }
+
+        response = self.post(self.url, test_data, expected_code=400)
+
+        self.assertIn('Cannot receive more items than remaining', str(response.data))
+        self.assertIn(f'Remaining: {line.quantity}', str(response.data))
+        self.assertIn(f'Requested: {excess_quantity}', str(response.data))
+
+        line.refresh_from_db()
+        self.assertEqual(line.received, 0)
+
+    def test_receive_duplicate_line_items_aggregate(self):
+        """Test that duplicate line items in the same request are aggregated and validated."""
+        line = models.PurchaseOrderLineItem.objects.get(pk=1)
+
+        self.assertEqual(line.received, 0)
+        self.assertEqual(line.quantity, 100)
+
+        test_data = {
+            'items': [
+                {'line_item': line.pk, 'quantity': 60},
+                {'line_item': line.pk, 'quantity': 50},
+            ],
+            'location': 1,
+        }
+
+        response = self.post(self.url, test_data, expected_code=400)
+
+        self.assertIn('Cannot receive more items than remaining', str(response.data))
+        self.assertIn('Remaining: 100', str(response.data))
+        self.assertIn('Requested: 110', str(response.data))
+
+        line.refresh_from_db()
+        self.assertEqual(line.received, 0)
+
+    def test_receive_partial_then_excess(self):
+        """Test partial receipt, then trying to receive more than remaining."""
+        line = models.PurchaseOrderLineItem.objects.get(pk=1)
+
+        self.assertEqual(line.received, 0)
+        self.assertEqual(line.quantity, 100)
+
+        partial_data = {
+            'items': [{'line_item': line.pk, 'quantity': 60}],
+            'location': 1,
+        }
+
+        self.post(self.url, partial_data, expected_code=201)
+
+        line.refresh_from_db()
+        self.assertEqual(line.received, 60)
+        self.assertEqual(line.remaining(), 40)
+
+        excess_data = {
+            'items': [{'line_item': line.pk, 'quantity': 50}],
+            'location': 1,
+        }
+
+        response = self.post(self.url, excess_data, expected_code=400)
+
+        self.assertIn('Cannot receive more items than remaining', str(response.data))
+        self.assertIn('Remaining: 40', str(response.data))
+        self.assertIn('Requested: 50', str(response.data))
+
+        line.refresh_from_db()
+        self.assertEqual(line.received, 60)
+
+    def test_receive_partial_and_complete(self):
+        """Test that partial and complete receipts still work correctly."""
+        line_1 = models.PurchaseOrderLineItem.objects.get(pk=1)
+        line_2 = models.PurchaseOrderLineItem.objects.get(pk=2)
+
+        self.assertEqual(line_1.received, 0)
+        self.assertEqual(line_1.quantity, 100)
+        self.assertEqual(line_2.received, 50)
+        self.assertEqual(line_2.quantity, 250)
+
+        n_stock = StockItem.objects.count()
+
+        partial_data = {
+            'items': [
+                {'line_item': line_1.pk, 'quantity': 30},
+                {'line_item': line_2.pk, 'quantity': 100},
+            ],
+            'location': 1,
+        }
+
+        self.post(self.url, partial_data, expected_code=201)
+
+        line_1.refresh_from_db()
+        line_2.refresh_from_db()
+
+        self.assertEqual(line_1.received, 30)
+        self.assertEqual(line_1.remaining(), 70)
+        self.assertEqual(line_2.received, 150)
+        self.assertEqual(line_2.remaining(), 100)
+
+        self.assertEqual(StockItem.objects.count(), n_stock + 2)
+
+        complete_data = {
+            'items': [
+                {'line_item': line_1.pk, 'quantity': 70},
+                {'line_item': line_2.pk, 'quantity': 100},
+            ],
+            'location': 1,
+        }
+
+        self.post(self.url, complete_data, expected_code=201)
+
+        line_1.refresh_from_db()
+        line_2.refresh_from_db()
+
+        self.assertEqual(line_1.received, 100)
+        self.assertEqual(line_1.remaining(), 0)
+        self.assertEqual(line_2.received, 250)
+        self.assertEqual(line_2.remaining(), 0)
+
+        self.assertEqual(StockItem.objects.count(), n_stock + 4)
+
 
 class SalesOrderTest(OrderTest):
     """Tests for the SalesOrder API."""
