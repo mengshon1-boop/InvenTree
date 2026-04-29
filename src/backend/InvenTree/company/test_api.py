@@ -829,3 +829,88 @@ class SupplierPriceBreakAPITest(InvenTreeAPITestCase):
         # Test search by supplier name
         response = self.get(url, {'search': 'ACME'}, expected_code=200)
         self.assertGreater(len(response.data), 0)
+
+    def test_price_break_validation_quantity_zero(self):
+        """Test that quantity cannot be zero."""
+        url = reverse('api-part-supplier-price-list')
+
+        data = {
+            'part': 1,
+            'quantity': 0,
+            'price': '10.00',
+        }
+
+        response = self.post(url, data, expected_code=400)
+        self.assertIn('quantity', response.data)
+        self.assertIn('greater than zero', str(response.data).lower())
+
+    def test_price_break_validation_duplicate_quantity(self):
+        """Test that duplicate quantities are not allowed for the same supplier part."""
+        url = reverse('api-part-supplier-price-list')
+
+        data = {
+            'part': 1,
+            'quantity': 1,
+            'price': '5.00',
+        }
+
+        response = self.post(url, data, expected_code=400)
+        self.assertIn('quantity', response.data)
+        self.assertIn('already exists', str(response.data).lower())
+
+    def test_price_break_validation_price_increase(self):
+        """Test that price cannot increase as quantity increases for the same currency."""
+        url = reverse('api-part-supplier-price-list')
+
+        data = {
+            'part': 1,
+            'quantity': 10,
+            'price': '15.00',
+        }
+
+        response = self.post(url, data, expected_code=400)
+        self.assertIn('price', response.data)
+        self.assertIn('cannot be higher', str(response.data).lower())
+
+    def test_price_break_create_valid(self):
+        """Test that a valid price break can be created successfully."""
+        url = reverse('api-part-supplier-price-list')
+
+        initial_count = SupplierPriceBreak.objects.count()
+
+        data = {
+            'part': 1,
+            'quantity': 100,
+            'price': '2.50',
+        }
+
+        response = self.post(url, data, expected_code=201)
+        self.assertEqual(response.data['quantity'], 100)
+        self.assertEqual(float(response.data['price']), 2.50)
+
+        self.assertEqual(SupplierPriceBreak.objects.count(), initial_count + 1)
+
+    def test_price_break_update_valid(self):
+        """Test that a valid price break can be updated successfully."""
+        price_break = SupplierPriceBreak.objects.get(pk=1)
+        url = reverse('api-part-supplier-price-detail', kwargs={'pk': price_break.pk})
+
+        data = {
+            'price': '9.00',
+        }
+
+        response = self.patch(url, data, expected_code=200)
+        self.assertEqual(float(response.data['price']), 9.00)
+
+    def test_price_break_update_invalid_price_increase(self):
+        """Test that updating a price break to cause price increase is rejected."""
+        price_break = SupplierPriceBreak.objects.get(pk=2)
+        url = reverse('api-part-supplier-price-detail', kwargs={'pk': price_break.pk})
+
+        data = {
+            'price': '15.00',
+        }
+
+        response = self.patch(url, data, expected_code=400)
+        self.assertIn('price', response.data)
+        self.assertIn('cannot be higher', str(response.data).lower())
