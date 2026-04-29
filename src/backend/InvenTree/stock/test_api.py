@@ -2844,3 +2844,186 @@ class StockApiPerformanceTest(StockAPITestCase, InvenTreeAPIPerformanceTestCase)
         url = reverse('api-stock-list')
         response = self.get(url, expected_code=200)
         self.assertGreater(len(response.data), 13)
+
+
+class StockItemPurchasePricePermissionTest(InvenTreeAPITestCase):
+    """Test purchase price field permission controls.
+
+    Test that:
+    - Only users with purchase_order or admin permissions can modify purchase_price
+    - Users with only stock permissions can modify other fields but not purchase_price
+    """
+
+    fixtures = [
+        'category',
+        'part',
+        'test_templates',
+        'bom',
+        'company',
+        'location',
+        'supplier_part',
+        'stock',
+        'stock_tests',
+    ]
+
+    @classmethod
+    def setUpTestData(cls):
+        """Setup for all tests."""
+        super().setUpTestData()
+
+        cls.stock_item = StockItem.objects.get(pk=1)
+        cls.url = reverse('api-stock-detail', kwargs={'pk': cls.stock_item.pk})
+
+    def test_stock_user_cannot_modify_purchase_price(self):
+        """Test that a user with only stock.change permission cannot modify purchase_price."""
+        self.clearRoles()
+        self.assignRole('stock.change')
+
+        initial_price = self.stock_item.purchase_price
+        initial_currency = self.stock_item.purchase_price_currency
+
+        response = self.patch(
+            self.url,
+            {'purchase_price': 999},
+            expected_code=400,
+        )
+
+        self.assertIn(
+            'You do not have permission to modify purchase price',
+            str(response.data),
+        )
+
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.purchase_price, initial_price)
+        self.assertEqual(
+            self.stock_item.purchase_price_currency, initial_currency
+        )
+
+    def test_stock_user_cannot_modify_purchase_price_currency(self):
+        """Test that a user with only stock.change permission cannot modify purchase_price_currency."""
+        self.clearRoles()
+        self.assignRole('stock.change')
+
+        initial_price = self.stock_item.purchase_price
+        initial_currency = self.stock_item.purchase_price_currency
+
+        response = self.patch(
+            self.url,
+            {'purchase_price_currency': 'USD'},
+            expected_code=400,
+        )
+
+        self.assertIn(
+            'You do not have permission to modify purchase price',
+            str(response.data),
+        )
+
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.purchase_price, initial_price)
+        self.assertEqual(
+            self.stock_item.purchase_price_currency, initial_currency
+        )
+
+    def test_stock_user_can_modify_other_fields(self):
+        """Test that a user with stock.change permission can modify other fields like batch."""
+        self.clearRoles()
+        self.assignRole('stock.change')
+
+        response = self.patch(
+            self.url,
+            {'batch': 'TEST-BATCH-123'},
+            expected_code=200,
+        )
+
+        self.assertEqual(response.data['batch'], 'TEST-BATCH-123')
+
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.batch, 'TEST-BATCH-123')
+
+    def test_purchase_order_user_can_modify_purchase_price(self):
+        """Test that a user with purchase_order.change permission can modify purchase_price."""
+        self.clearRoles()
+        self.assignRole('purchase_order.change')
+
+        response = self.patch(
+            self.url,
+            {'purchase_price': 500},
+            expected_code=200,
+        )
+
+        self.assertAlmostEqual(response.data['purchase_price'], 500, 3)
+
+        self.stock_item.refresh_from_db()
+        self.assertAlmostEqual(self.stock_item.purchase_price.amount, 500, 3)
+
+    def test_purchase_order_user_can_modify_purchase_price_currency(self):
+        """Test that a user with purchase_order.change permission can modify purchase_price_currency."""
+        self.clearRoles()
+        self.assignRole('purchase_order.change')
+
+        response = self.patch(
+            self.url,
+            {'purchase_price_currency': 'EUR'},
+            expected_code=200,
+        )
+
+        self.assertEqual(response.data['purchase_price_currency'], 'EUR')
+
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.purchase_price_currency, 'EUR')
+
+    def test_admin_user_can_modify_purchase_price(self):
+        """Test that a user with admin.change permission can modify purchase_price."""
+        self.clearRoles()
+        self.assignRole('admin.change')
+
+        response = self.patch(
+            self.url,
+            {'purchase_price': 777},
+            expected_code=200,
+        )
+
+        self.assertAlmostEqual(response.data['purchase_price'], 777, 3)
+
+        self.stock_item.refresh_from_db()
+        self.assertAlmostEqual(self.stock_item.purchase_price.amount, 777, 3)
+
+    def test_superuser_can_modify_purchase_price(self):
+        """Test that a superuser can modify purchase_price."""
+        self.clearRoles()
+
+        self.user.is_superuser = True
+        self.user.save()
+
+        response = self.patch(
+            self.url,
+            {'purchase_price': 888},
+            expected_code=200,
+        )
+
+        self.assertAlmostEqual(response.data['purchase_price'], 888, 3)
+
+        self.stock_item.refresh_from_db()
+        self.assertAlmostEqual(self.stock_item.purchase_price.amount, 888, 3)
+
+    def test_stock_user_can_modify_quantity_in_stock_adjustment(self):
+        """Test that a user with stock.change permission can adjust stock quantity (which is allowed)."""
+        self.clearRoles()
+        self.assignRole('stock.change')
+        self.assignRole('stock.add')
+
+        stock_item = StockItem.objects.get(pk=1)
+        initial_quantity = stock_item.quantity
+
+        add_url = reverse('api-stock-add')
+        response = self.post(
+            add_url,
+            {
+                'items': [{'item': stock_item.pk, 'quantity': 10}],
+                'notes': 'Adding stock for permission test',
+            },
+            expected_code=201,
+        )
+
+        stock_item.refresh_from_db()
+        self.assertEqual(stock_item.quantity, initial_quantity + 10)
