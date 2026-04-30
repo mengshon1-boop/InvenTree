@@ -38,6 +38,8 @@ from InvenTree.serializers import (
     OptionalField,
     TreePathSerializer,
 )
+from users.permissions import check_user_role
+from users.ruleset import RuleSetEnum
 from users.serializers import UserSerializer
 
 from .models import (
@@ -470,9 +472,54 @@ class StockItemSerializer(
 
         return part
 
+    def _check_purchase_price_permission(self, validated_data):
+        """Check if the user has permission to modify purchase_price fields.
+
+        Only users with purchase_order.change or admin.change permissions can modify
+        purchase_price and purchase_price_currency fields.
+        """
+        purchase_price_changed = 'purchase_price' in validated_data
+        purchase_price_currency_changed = 'purchase_price_currency' in validated_data
+
+        if purchase_price_changed or purchase_price_currency_changed:
+            user = self.context.get('user', None)
+            if user and not user.is_superuser:
+                has_purchase_order_perm = check_user_role(
+                    user, RuleSetEnum.PURCHASE_ORDER, 'change'
+                )
+                has_admin_perm = check_user_role(user, RuleSetEnum.ADMIN, 'change')
+
+                if not has_purchase_order_perm and not has_admin_perm:
+                    raise ValidationError({
+                        'purchase_price': _(
+                            'You do not have permission to modify purchase price. '
+                            'Only users with purchase_order or admin permissions can modify this field.'
+                        )
+                    })
+
+    def create(self, validated_data):
+        """Custom create method to check purchase_price permission."""
+        self._check_purchase_price_permission(validated_data)
+
+        status_custom_key = validated_data.pop('status_custom_key', None)
+        status = validated_data.pop('status', None)
+
+        instance = super().create(validated_data)
+
+        if status_code := status_custom_key or status:
+            instance.set_status(status_code)
+            instance.save()
+
+        instance._user = self.context.get('user', None)
+
+        return instance
+
     def update(self, instance, validated_data):
         """Custom update method to pass the user information through to the instance."""
-        instance._user = self.context.get('user', None)
+        user = self.context.get('user', None)
+        instance._user = user
+
+        self._check_purchase_price_permission(validated_data)
 
         status_custom_key = validated_data.pop('status_custom_key', None)
         status = validated_data.pop('status', None)
