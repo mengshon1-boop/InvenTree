@@ -1030,6 +1030,63 @@ class SupplierPriceBreak(common.models.PriceBreak):
         """Return the API URL associated with the SupplierPriceBreak model."""
         return reverse('api-part-supplier-price-list')
 
+    def validate_price_breaks(self):
+        """Validate the price break logic.
+
+        Rules:
+        - Quantity must be greater than 0
+        - No duplicate quantities for the same part
+        - For the same currency, price should not increase as quantity increases
+
+        Returns:
+            dict: Validation errors if any, empty dict if valid
+        """
+        errors = {}
+
+        if self.quantity <= 0:
+            errors['quantity'] = _('Quantity must be greater than zero')
+            return errors
+
+        if not self.part or not self.price:
+            return errors
+
+        current_currency = self.price_currency
+        current_amount = self.price.amount
+
+        existing_breaks = SupplierPriceBreak.objects.filter(
+            part=self.part
+        ).exclude(pk=self.pk)
+
+        for pb in existing_breaks:
+            if pb.quantity == self.quantity:
+                errors['quantity'] = _(f'Quantity {self.quantity} already exists for this supplier part')
+                return errors
+
+        same_currency_breaks = [
+            pb for pb in existing_breaks
+            if pb.price and pb.price_currency == current_currency
+        ]
+
+        all_breaks = same_currency_breaks + [self]
+        all_breaks_sorted = sorted(all_breaks, key=lambda x: x.quantity)
+
+        for i in range(1, len(all_breaks_sorted)):
+            prev_break = all_breaks_sorted[i - 1]
+            curr_break = all_breaks_sorted[i]
+
+            prev_amount = prev_break.price.amount
+            curr_amount = curr_break.price.amount
+
+            if curr_amount > prev_amount:
+                errors['price'] = _(
+                    f'Price at quantity {curr_break.quantity} ({curr_amount} {current_currency}) '
+                    f'cannot be higher than price at smaller quantity {prev_break.quantity} '
+                    f'({prev_amount} {current_currency})'
+                )
+                break
+
+        return errors
+
     part = models.ForeignKey(
         SupplierPart,
         on_delete=models.CASCADE,
