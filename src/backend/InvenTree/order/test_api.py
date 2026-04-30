@@ -2404,6 +2404,134 @@ class SalesOrderAllocateTest(OrderTest):
             assert_subset=True,
         )
 
+    def test_duplicate_stock_item_in_same_request(self):
+        """Test that duplicate stock items in the same allocation request are rejected."""
+        line = self.order.lines.first()
+        part = line.part
+        stock_item = part.stock_items.last()
+
+        self.assertEqual(self.order.stock_allocations.count(), 0)
+        self.assertEqual(stock_item.unallocated_quantity(), 100)
+
+        data = {
+            'items': [
+                {
+                    'line_item': line.pk,
+                    'stock_item': stock_item.pk,
+                    'quantity': 5,
+                },
+                {
+                    'line_item': line.pk,
+                    'stock_item': stock_item.pk,
+                    'quantity': 5,
+                },
+            ],
+            'shipment': self.shipment.pk,
+        }
+
+        response = self.post(self.url, data, expected_code=400)
+
+        self.assertIn('Duplicate stock items found', str(response.data['items']))
+        self.assertEqual(self.order.stock_allocations.count(), 0)
+
+    def test_single_item_exceeds_available_with_existing_allocation(self):
+        """Test that allocation quantity exceeding available (considering existing allocations) is rejected.
+
+        This tests the scenario where:
+        - A stock item has 100 units total
+        - 60 units are already allocated
+        - Available quantity is 40
+        - Requesting 50 units should be rejected
+        """
+        line = self.order.lines.first()
+        part = line.part
+        stock_item = part.stock_items.last()
+
+        self.assertEqual(self.order.stock_allocations.count(), 0)
+        self.assertEqual(stock_item.unallocated_quantity(), 100)
+
+        existing_allocation = models.SalesOrderAllocation.objects.create(
+            line=line, item=stock_item, quantity=60, shipment=self.shipment
+        )
+
+        stock_item.refresh_from_db()
+        self.assertEqual(stock_item.unallocated_quantity(), 40)
+
+        data = {
+            'items': [
+                {
+                    'line_item': line.pk,
+                    'stock_item': stock_item.pk,
+                    'quantity': 50,
+                },
+            ],
+            'shipment': self.shipment.pk,
+        }
+
+        response = self.post(self.url, data, expected_code=400)
+
+        self.assertIn('Available quantity', str(response.data['items']))
+        self.assertIn('40', str(response.data['items']))
+
+        allocation_count = self.order.stock_allocations.count()
+        self.assertEqual(allocation_count, 1)
+
+    def test_partial_allocation_still_works(self):
+        """Test that normal partial allocations still work correctly."""
+        line = self.order.lines.first()
+        part = line.part
+        stock_item = part.stock_items.last()
+
+        self.assertEqual(self.order.stock_allocations.count(), 0)
+        self.assertEqual(stock_item.unallocated_quantity(), 100)
+
+        data = {
+            'items': [
+                {
+                    'line_item': line.pk,
+                    'stock_item': stock_item.pk,
+                    'quantity': 30,
+                },
+            ],
+            'shipment': self.shipment.pk,
+        }
+
+        self.post(self.url, data, expected_code=201)
+
+        self.assertEqual(self.order.stock_allocations.count(), 1)
+
+        stock_item.refresh_from_db()
+        self.assertEqual(stock_item.unallocated_quantity(), 70)
+
+        other_lines = list(self.order.lines.exclude(pk=line.pk))
+        if other_lines:
+            other_line = other_lines[0]
+            other_part = other_line.part
+            other_stock_item = other_part.stock_items.last()
+
+            data2 = {
+                'items': [
+                    {
+                        'line_item': line.pk,
+                        'stock_item': stock_item.pk,
+                        'quantity': 20,
+                    },
+                    {
+                        'line_item': other_line.pk,
+                        'stock_item': other_stock_item.pk,
+                        'quantity': 5,
+                    },
+                ],
+                'shipment': self.shipment.pk,
+            }
+
+            self.post(self.url, data2, expected_code=201)
+
+            self.assertEqual(self.order.stock_allocations.count(), 3)
+
+            stock_item.refresh_from_db()
+            self.assertEqual(stock_item.unallocated_quantity(), 50)
+
 
 class ReturnOrderTests(InvenTreeAPITestCase):
     """Unit tests for ReturnOrder API endpoints."""
