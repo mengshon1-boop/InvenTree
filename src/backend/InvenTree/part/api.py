@@ -47,6 +47,7 @@ from InvenTree.mixins import (
 from InvenTree.tasks import offload_task
 from stock.models import StockLocation
 
+import company.models
 from . import serializers as part_serializers
 from .models import (
     BomItem,
@@ -1120,6 +1121,170 @@ class PartDetail(PartMixin, OutputOptionsMixin, RetrieveUpdateDestroyAPI):
         return response
 
 
+class PartReorderFilter(FilterSet):
+    """Custom filters for the PartReorderList endpoint.
+
+    This filter is used to display parts that need to be reordered.
+    """
+
+    class Meta:
+        """Metaclass options for this filter set."""
+
+        model = Part
+        fields = []
+
+    category = NumberOrNullFilter(
+        method='filter_category',
+        label=_('Category'),
+        help_text=_("Filter by numeric category ID or the literal 'null'"),
+    )
+
+    cascade = rest_filters.BooleanFilter(
+        method='filter_cascade',
+        label=_('Cascade Categories'),
+        help_text=_('If true, include items in child categories of the given category'),
+    )
+
+    def filter_cascade(self, queryset, name, value):
+        """Dummy filter method for 'cascade'.
+
+        - Ensures 'cascade' appears in API documentation
+        - Does NOT actually filter the queryset directly
+        """
+        return queryset
+
+    def filter_category(self, queryset, name, value):
+        """Filter for category that also applies cascade logic."""
+        cascade = str2bool(self.data.get('cascade', True))
+
+        if value == 'null':
+            if not cascade:
+                return queryset.filter(category=None)
+            return queryset
+
+        if not cascade:
+            return queryset.filter(category=value)
+
+        try:
+            category = PartCategory.objects.get(pk=value)
+        except PartCategory.DoesNotExist:
+            return queryset
+
+        children = category.getUniqueChildren()
+        return queryset.filter(category__in=children)
+
+    supplier = rest_filters.ModelChoiceFilter(
+        queryset=company.models.Company.objects.filter(is_supplier=True),
+        method='filter_supplier',
+        label=_('Supplier'),
+        help_text=_('Filter by supplier'),
+    )
+
+    def filter_supplier(self, queryset, name, supplier):
+        """Filter by supplier.
+
+        - Filter parts that have at least one supplier part from the specified supplier
+        """
+        return queryset.filter(supplier_parts__supplier=supplier).distinct()
+
+    location = rest_filters.ModelChoiceFilter(
+        queryset=StockLocation.objects.all(),
+        method='filter_location',
+        label=_('Location'),
+        help_text=_('Filter by stock location'),
+    )
+
+    def filter_location(self, queryset, name, location):
+        """Filter by stock location.
+
+        - Filter parts that have stock items in the specified location or any of its children
+        """
+        locations = location.get_descendants(include_self=True)
+        return queryset.filter(stock_items__location__in=locations).distinct()
+
+
+class PartReorderMixin(SerializerContextMixin):
+    """Mixin class for PartReorder API endpoints."""
+
+    serializer_class = part_serializers.PartReorderSerializer
+    queryset = (
+        Part.objects.all()
+        .select_related('pricing_data', 'category')
+        .prefetch_related('supplier_parts__supplier')
+    )
+
+    def get_queryset(self, *args, **kwargs):
+        """Return an annotated queryset object for the PartReorderList endpoint."""
+        queryset = super().get_queryset(*args, **kwargs)
+
+        queryset = part_serializers.PartReorderSerializer.annotate_queryset(queryset)
+
+        queryset = queryset.filter(active=True)
+        queryset = queryset.exclude(minimum_stock=0)
+        queryset = queryset.filter(available_stock__lt=F('minimum_stock'))
+
+        return queryset
+
+    def get_serializer_context(self):
+        """Extend serializer context data."""
+        context = super().get_serializer_context()
+        context['request'] = self.request
+
+        return context
+
+
+class PartReorderList(
+    PartReorderMixin,
+    DataExportViewMixin,
+    ListAPI,
+):
+    """API endpoint for listing parts that need to be reordered.
+
+    This endpoint displays parts where:
+    - The part is active
+    - The part has a minimum stock level set (minimum_stock > 0)
+    - The available stock is less than the minimum stock level
+
+    Available stock is calculated as:
+    - Total stock minus stock allocated to build orders
+    - Minus stock allocated to sales orders
+
+    Results can be filtered by:
+    - Category
+    - Supplier
+    - Stock location
+
+    Results can be sorted by:
+    - Shortage quantity (descending by default)
+    - Part name
+    """
+
+    filterset_class = PartReorderFilter
+
+    filter_backends = SEARCH_ORDER_FILTER
+
+    ordering_fields = [
+        'name',
+        'IPN',
+        'category',
+        'minimum_stock',
+        'available_stock',
+        'total_stock',
+        'shortage_quantity',
+    ]
+
+    ordering = '-shortage_quantity'
+
+    search_fields = [
+        'name',
+        'description',
+        'IPN',
+        'category__name',
+        'supplier_parts__SKU',
+        'supplier_parts__supplier__name',
+    ]
+
+
 class PartRelatedFilter(FilterSet):
     """FilterSet for PartRelated objects."""
 
@@ -1679,6 +1844,12 @@ part_api_urls = [
             # Part detail endpoint
             path('', PartDetail.as_view(), name='api-part-detail'),
         ]),
+    ),
+    # Base URL for part reorder list
+    path(
+        'reorder/',
+        PartReorderList.as_view(),
+        name='api-part-reorder-list',
     ),
     path('', PartList.as_view(), name='api-part-list'),
 ]
