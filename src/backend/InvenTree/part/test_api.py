@@ -3387,7 +3387,7 @@ class ParameterTests(PartAPITestBase):
         self.assertIn('export_plugin', fields)
 
 
-class PartApiPerformanceTest(PartAPITestBase, InvenTreeAPIPerformanceTestCase):
+class PartApiPerformanceTest(PartAPITestBase, InvenTreeAPIPerformanceTestCase): 
     """Performance tests for the Part API."""
 
     @pytest.mark.django_db
@@ -3397,3 +3397,340 @@ class PartApiPerformanceTest(PartAPITestBase, InvenTreeAPIPerformanceTestCase):
         url = reverse('api-part-list')
         response = self.get(url, expected_code=200)
         self.assertGreater(len(response.data), 13)
+
+
+class PartReorderTest(PartAPITestBase):
+    """Unit tests for the Part Reorder API endpoint."""
+
+    def setUp(self):
+        """Setup test data for reorder tests."""
+        super().setUp()
+
+        self.category_electronics = PartCategory.objects.get(pk=1)
+        self.category_mechanical = PartCategory.objects.get(pk=3)
+
+        self.supplier_1 = Company.objects.filter(is_supplier=True).first()
+        self.supplier_2 = Company.objects.filter(is_supplier=True).last()
+
+        self.location_1 = StockLocation.objects.first()
+        self.location_2 = StockLocation.objects.last()
+
+        self.part_low_stock = Part.objects.create(
+            name='Test Low Stock Part',
+            description='A part with low stock',
+            category=self.category_electronics,
+            minimum_stock=100,
+            active=True,
+            purchaseable=True,
+        )
+
+        self.part_enough_stock = Part.objects.create(
+            name='Test Enough Stock Part',
+            description='A part with enough stock',
+            category=self.category_electronics,
+            minimum_stock=10,
+            active=True,
+            purchaseable=True,
+        )
+
+        self.part_no_minimum = Part.objects.create(
+            name='Test No Minimum Part',
+            description='A part with no minimum stock',
+            category=self.category_mechanical,
+            minimum_stock=0,
+            active=True,
+            purchaseable=True,
+        )
+
+        self.part_inactive = Part.objects.create(
+            name='Test Inactive Part',
+            description='An inactive part',
+            category=self.category_electronics,
+            minimum_stock=100,
+            active=False,
+            purchaseable=True,
+        )
+
+        self.stock_low = StockItem.objects.create(
+            part=self.part_low_stock,
+            quantity=50,
+            location=self.location_1,
+        )
+
+        self.stock_enough = StockItem.objects.create(
+            part=self.part_enough_stock,
+            quantity=50,
+            location=self.location_1,
+        )
+
+        self.stock_no_minimum = StockItem.objects.create(
+            part=self.part_no_minimum,
+            quantity=10,
+            location=self.location_1,
+        )
+
+        self.stock_inactive = StockItem.objects.create(
+            part=self.part_inactive,
+            quantity=10,
+            location=self.location_1,
+        )
+
+        self.supplier_part_1 = SupplierPart.objects.create(
+            part=self.part_low_stock,
+            supplier=self.supplier_1,
+            SKU='TEST-SKU-001',
+            link='https://example.com/test-part-1',
+            primary=True,
+        )
+
+    def test_reorder_list_basic(self):
+        """Test basic reorder list functionality."""
+        url = reverse('api-part-reorder-list')
+
+        response = self.get(url, expected_code=200)
+
+        low_stock_parts = [
+            p for p in response.data if p['pk'] == self.part_low_stock.pk
+        ]
+        self.assertEqual(len(low_stock_parts), 1)
+
+        enough_stock_parts = [
+            p for p in response.data if p['pk'] == self.part_enough_stock.pk
+        ]
+        self.assertEqual(len(enough_stock_parts), 0)
+
+        no_minimum_parts = [
+            p for p in response.data if p['pk'] == self.part_no_minimum.pk
+        ]
+        self.assertEqual(len(no_minimum_parts), 0)
+
+        inactive_parts = [
+            p for p in response.data if p['pk'] == self.part_inactive.pk
+        ]
+        self.assertEqual(len(inactive_parts), 0)
+
+    def test_reorder_list_fields(self):
+        """Test that reorder list returns all required fields."""
+        url = reverse('api-part-reorder-list')
+
+        response = self.get(url, expected_code=200)
+
+        low_stock_part = next(
+            (p for p in response.data if p['pk'] == self.part_low_stock.pk),
+            None
+        )
+        self.assertIsNotNone(low_stock_part)
+
+        required_fields = [
+            'pk', 'name', 'IPN', 'description', 'category', 'category_name',
+            'category_path', 'active', 'minimum_stock', 'units',
+            'available_stock', 'total_stock', 'shortage_quantity',
+            'supplier_name', 'supplier_sku', 'supplier_link'
+        ]
+
+        for field in required_fields:
+            self.assertIn(field, low_stock_part)
+
+        self.assertEqual(low_stock_part['total_stock'], 50)
+        self.assertEqual(low_stock_part['available_stock'], 50)
+        self.assertEqual(low_stock_part['minimum_stock'], 100)
+        self.assertEqual(low_stock_part['shortage_quantity'], 50)
+
+        self.assertEqual(low_stock_part['supplier_name'], self.supplier_1.name)
+        self.assertEqual(low_stock_part['supplier_sku'], 'TEST-SKU-001')
+        self.assertEqual(low_stock_part['supplier_link'], 'https://example.com/test-part-1')
+
+    def test_reorder_list_multiple_locations(self):
+        """Test that stock from multiple locations is merged correctly."""
+        StockItem.objects.create(
+            part=self.part_low_stock,
+            quantity=30,
+            location=self.location_2,
+        )
+
+        url = reverse('api-part-reorder-list')
+        response = self.get(url, expected_code=200)
+
+        low_stock_part = next(
+            (p for p in response.data if p['pk'] == self.part_low_stock.pk),
+            None
+        )
+        self.assertIsNotNone(low_stock_part)
+
+        self.assertEqual(low_stock_part['total_stock'], 80)
+        self.assertEqual(low_stock_part['available_stock'], 80)
+        self.assertEqual(low_stock_part['shortage_quantity'], 20)
+
+    def test_reorder_list_filter_by_category(self):
+        """Test filtering reorder list by category."""
+        part_mech_low = Part.objects.create(
+            name='Test Mechanical Low Stock',
+            description='A mechanical part with low stock',
+            category=self.category_mechanical,
+            minimum_stock=100,
+            active=True,
+            purchaseable=True,
+        )
+        StockItem.objects.create(
+            part=part_mech_low,
+            quantity=10,
+            location=self.location_1,
+        )
+
+        url = reverse('api-part-reorder-list')
+
+        response_all = self.get(url, expected_code=200)
+        all_parts = [p['pk'] for p in response_all.data]
+        self.assertIn(self.part_low_stock.pk, all_parts)
+        self.assertIn(part_mech_low.pk, all_parts)
+
+        response_mech = self.get(
+            url, {'category': self.category_mechanical.pk}, expected_code=200
+        )
+        mech_parts = [p['pk'] for p in response_mech.data]
+        self.assertNotIn(self.part_low_stock.pk, mech_parts)
+        self.assertIn(part_mech_low.pk, mech_parts)
+
+        response_elec = self.get(
+            url, {'category': self.category_electronics.pk}, expected_code=200
+        )
+        elec_parts = [p['pk'] for p in response_elec.data]
+        self.assertIn(self.part_low_stock.pk, elec_parts)
+        self.assertNotIn(part_mech_low.pk, elec_parts)
+
+    def test_reorder_list_filter_by_supplier(self):
+        """Test filtering reorder list by supplier."""
+        part_supplier_2 = Part.objects.create(
+            name='Test Part Supplier 2',
+            description='A part from supplier 2',
+            category=self.category_electronics,
+            minimum_stock=100,
+            active=True,
+            purchaseable=True,
+        )
+        StockItem.objects.create(
+            part=part_supplier_2,
+            quantity=10,
+            location=self.location_1,
+        )
+        SupplierPart.objects.create(
+            part=part_supplier_2,
+            supplier=self.supplier_2,
+            SKU='TEST-SKU-002',
+            primary=True,
+        )
+
+        url = reverse('api-part-reorder-list')
+
+        response_all = self.get(url, expected_code=200)
+        all_parts = [p['pk'] for p in response_all.data]
+        self.assertIn(self.part_low_stock.pk, all_parts)
+        self.assertIn(part_supplier_2.pk, all_parts)
+
+        response_supplier_1 = self.get(
+            url, {'supplier': self.supplier_1.pk}, expected_code=200
+        )
+        supplier_1_parts = [p['pk'] for p in response_supplier_1.data]
+        self.assertIn(self.part_low_stock.pk, supplier_1_parts)
+        self.assertNotIn(part_supplier_2.pk, supplier_1_parts)
+
+    def test_reorder_list_filter_by_location(self):
+        """Test filtering reorder list by stock location."""
+        part_loc_2 = Part.objects.create(
+            name='Test Part Location 2',
+            description='A part only in location 2',
+            category=self.category_electronics,
+            minimum_stock=100,
+            active=True,
+            purchaseable=True,
+        )
+        StockItem.objects.create(
+            part=part_loc_2,
+            quantity=10,
+            location=self.location_2,
+        )
+
+        url = reverse('api-part-reorder-list')
+
+        response_all = self.get(url, expected_code=200)
+        all_parts = [p['pk'] for p in response_all.data]
+        self.assertIn(self.part_low_stock.pk, all_parts)
+        self.assertIn(part_loc_2.pk, all_parts)
+
+        response_loc_1 = self.get(
+            url, {'location': self.location_1.pk}, expected_code=200
+        )
+        loc_1_parts = [p['pk'] for p in response_loc_1.data]
+        self.assertIn(self.part_low_stock.pk, loc_1_parts)
+        self.assertNotIn(part_loc_2.pk, loc_1_parts)
+
+        response_loc_2 = self.get(
+            url, {'location': self.location_2.pk}, expected_code=200
+        )
+        loc_2_parts = [p['pk'] for p in response_loc_2.data]
+        self.assertNotIn(self.part_low_stock.pk, loc_2_parts)
+        self.assertIn(part_loc_2.pk, loc_2_parts)
+
+    def test_reorder_list_ordering(self):
+        """Test ordering of reorder list."""
+        part_high_shortage = Part.objects.create(
+            name='AAA High Shortage Part',
+            description='A part with very high shortage',
+            category=self.category_electronics,
+            minimum_stock=200,
+            active=True,
+            purchaseable=True,
+        )
+        StockItem.objects.create(
+            part=part_high_shortage,
+            quantity=50,
+            location=self.location_1,
+        )
+
+        part_low_shortage = Part.objects.create(
+            name='ZZZ Low Shortage Part',
+            description='A part with low shortage',
+            category=self.category_electronics,
+            minimum_stock=60,
+            active=True,
+            purchaseable=True,
+        )
+        StockItem.objects.create(
+            part=part_low_shortage,
+            quantity=50,
+            location=self.location_1,
+        )
+
+        url = reverse('api-part-reorder-list')
+
+        response_default = self.get(url, expected_code=200)
+        default_order = [p['pk'] for p in response_default.data]
+
+        high_idx = default_order.index(part_high_shortage.pk)
+        low_idx = default_order.index(part_low_shortage.pk)
+        original_idx = default_order.index(self.part_low_stock.pk)
+
+        self.assertLess(high_idx, original_idx)
+        self.assertLess(original_idx, low_idx)
+
+        response_name_asc = self.get(url, {'ordering': 'name'}, expected_code=200)
+        name_order_asc = [p['pk'] for p in response_name_asc.data]
+
+        aaa_idx = name_order_asc.index(part_high_shortage.pk)
+        test_idx = name_order_asc.index(self.part_low_stock.pk)
+        zzz_idx = name_order_asc.index(part_low_shortage.pk)
+
+        self.assertLess(aaa_idx, test_idx)
+        self.assertLess(test_idx, zzz_idx)
+
+        response_name_desc = self.get(
+            url, {'ordering': '-name'}, expected_code=200
+        )
+        name_order_desc = [p['pk'] for p in response_name_desc.data]
+
+        zzz_idx_desc = name_order_desc.index(part_low_shortage.pk)
+        test_idx_desc = name_order_desc.index(self.part_low_stock.pk)
+        aaa_idx_desc = name_order_desc.index(part_high_shortage.pk)
+
+        self.assertLess(zzz_idx_desc, test_idx_desc)
+        self.assertLess(test_idx_desc, aaa_idx_desc)

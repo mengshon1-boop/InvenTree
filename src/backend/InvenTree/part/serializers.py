@@ -2032,3 +2032,140 @@ class PartCopyBOMSerializer(serializers.Serializer):
             include_inherited=data.get('include_inherited', False),
             copy_substitutes=data.get('copy_substitutes', True),
         )
+
+
+class PartReorderSerializer(
+    InvenTree.serializers.FilterableSerializerMixin,
+    InvenTree.serializers.InvenTreeModelSerializer,
+):
+    """Serializer for the Part reorder list.
+
+    This serializer is used to display parts that need to be reordered,
+    including stock information, supplier details, and shortage quantities.
+    """
+
+    class Meta:
+        """Metaclass defining serializer fields."""
+
+        model = Part
+        fields = [
+            'pk',
+            'name',
+            'IPN',
+            'description',
+            'category',
+            'category_name',
+            'category_path',
+            'active',
+            'minimum_stock',
+            'units',
+            'thumbnail',
+            'available_stock',
+            'total_stock',
+            'shortage_quantity',
+            'default_supplier',
+            'supplier_name',
+            'supplier_sku',
+            'supplier_link',
+            'part_detail',
+        ]
+
+    @staticmethod
+    def annotate_queryset(queryset):
+        """Add extra annotations to the queryset for reorder list.
+
+        - Calculate available stock (total stock minus allocations)
+        - Calculate shortage quantity (minimum stock minus available stock)
+        """
+        queryset = queryset.annotate(
+            total_stock=part_filters.annotate_total_stock(),
+            allocated_to_build_orders=part_filters.annotate_build_order_allocations(),
+            allocated_to_sales_orders=part_filters.annotate_sales_order_allocations(),
+        )
+
+        queryset = queryset.annotate(
+            available_stock=Greatest(
+                ExpressionWrapper(
+                    F('total_stock')
+                    - F('allocated_to_build_orders')
+                    - F('allocated_to_sales_orders'),
+                    output_field=models.DecimalField(),
+                ),
+                Decimal(0),
+                output_field=models.DecimalField(),
+            )
+        )
+
+        queryset = queryset.annotate(
+            shortage_quantity=Greatest(
+                ExpressionWrapper(
+                    F('minimum_stock') - F('available_stock'),
+                    output_field=models.DecimalField(),
+                ),
+                Decimal(0),
+                output_field=models.DecimalField(),
+            )
+        )
+
+        return queryset
+
+    category_name = serializers.CharField(
+        source='category.name', read_only=True, allow_null=True, label=_('Category Name')
+    )
+
+    category_path = serializers.CharField(
+        source='category_path', read_only=True, allow_null=True, label=_('Category Path')
+    )
+
+    total_stock = serializers.FloatField(read_only=True, label=_('Total Stock'))
+
+    available_stock = serializers.FloatField(read_only=True, label=_('Available Stock'))
+
+    shortage_quantity = serializers.FloatField(
+        read_only=True, label=_('Shortage Quantity')
+    )
+
+    supplier_name = serializers.SerializerMethodField(
+        read_only=True, label=_('Supplier Name')
+    )
+
+    supplier_sku = serializers.SerializerMethodField(
+        read_only=True, label=_('Supplier SKU')
+    )
+
+    supplier_link = serializers.SerializerMethodField(
+        read_only=True, label=_('Supplier Link')
+    )
+
+    part_detail = OptionalField(
+        serializer_class=PartBriefSerializer,
+        serializer_kwargs={
+            'source': 'self',
+            'read_only': True,
+            'allow_null': True,
+            'many': False,
+            'pricing': False,
+        },
+        default_include=False,
+    )
+
+    def get_supplier_name(self, part) -> str:
+        """Return the name of the default supplier for this part."""
+        default_supplier = part.default_supplier
+        if default_supplier:
+            return default_supplier.supplier.name
+        return None
+
+    def get_supplier_sku(self, part) -> str:
+        """Return the SKU of the default supplier part."""
+        default_supplier = part.default_supplier
+        if default_supplier:
+            return default_supplier.SKU
+        return None
+
+    def get_supplier_link(self, part) -> str:
+        """Return the link to the supplier part page."""
+        default_supplier = part.default_supplier
+        if default_supplier and default_supplier.link:
+            return default_supplier.link
+        return None
