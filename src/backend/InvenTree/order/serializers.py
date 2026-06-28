@@ -1820,6 +1820,7 @@ class SalesOrderSerialAllocationSerializer(serializers.Serializer):
         - Ensure the serial_numbers and quantity fields match
         - Check that all serial numbers exist
         - Check that the serial numbers are not yet allocated
+        - Check for duplicate serial numbers in the same request
         """
         data = super().validate(data)
 
@@ -1836,32 +1837,51 @@ class SalesOrderSerialAllocationSerializer(serializers.Serializer):
         except DjangoValidationError as e:
             raise ValidationError({'serial_numbers': e.messages})
 
+        serials_list = [str(s).strip() for s in data['serials']]
+        seen_serials = set()
+        duplicate_serials = set()
+
+        for serial in serials_list:
+            if serial in seen_serials:
+                duplicate_serials.add(serial)
+            seen_serials.add(serial)
+
+        if duplicate_serials:
+            error_msg = _('Duplicate serial numbers found in allocation request')
+            error_msg += ': '
+            error_msg += ','.join(sorted(duplicate_serials))
+            raise ValidationError({'serial_numbers': error_msg})
+
         serials_not_exist = set()
         serials_unavailable = set()
         stock_items_to_allocate = []
+        seen_stock_item_pks = set()
+        duplicate_stock_items = set()
 
-        for serial in data['serials']:
-            serial = str(serial).strip()
-
+        for serial in serials_list:
             items = stock.models.StockItem.objects.filter(
                 part=part, serial=serial, quantity=1
             )
 
             if not items.exists():
-                serials_not_exist.add(str(serial))
+                serials_not_exist.add(serial)
                 continue
 
             stock_item = items[0]
 
+            if stock_item.pk in seen_stock_item_pks:
+                duplicate_stock_items.add(serial)
+                continue
+
             if not stock_item.in_stock:
-                serials_unavailable.add(str(serial))
+                serials_unavailable.add(serial)
                 continue
 
             if stock_item.unallocated_quantity() < 1:
-                serials_unavailable.add(str(serial))
+                serials_unavailable.add(serial)
                 continue
 
-            # At this point, the serial number is valid, and can be added to the list
+            seen_stock_item_pks.add(stock_item.pk)
             stock_items_to_allocate.append(stock_item)
 
         if len(serials_not_exist) > 0:
@@ -1876,6 +1896,12 @@ class SalesOrderSerialAllocationSerializer(serializers.Serializer):
             error_msg += ': '
             error_msg += ','.join(sorted(serials_unavailable))
 
+            raise ValidationError({'serial_numbers': error_msg})
+
+        if len(duplicate_stock_items) > 0:
+            error_msg = _('Duplicate stock items found in allocation request')
+            error_msg += ': '
+            error_msg += ','.join(sorted(duplicate_stock_items))
             raise ValidationError({'serial_numbers': error_msg})
 
         data['stock_items'] = stock_items_to_allocate
@@ -1935,16 +1961,35 @@ class SalesOrderShipmentAllocationSerializer(serializers.Serializer):
         return shipment
 
     def validate(self, data):
-        """Serializer validation."""
-        data = super().validate(data)
+        """Serializer validation.
 
-        # Extract SalesOrder from serializer context
-        # order = self.context['order']
+        - Ensure at least one item is provided
+        - Check for duplicate stock items in the same request
+        """
+        data = super().validate(data)
 
         items = data.get('items', [])
 
         if len(items) == 0:
             raise ValidationError(_('Allocation items must be provided'))
+
+        seen_stock_items = set()
+        duplicate_items = set()
+
+        for entry in items:
+            stock_item = entry['stock_item']
+            stock_item_pk = stock_item.pk
+
+            if stock_item_pk in seen_stock_items:
+                duplicate_items.add(stock_item_pk)
+            else:
+                seen_stock_items.add(stock_item_pk)
+
+        if duplicate_items:
+            error_msg = _('Duplicate stock items found in allocation request')
+            error_msg += ': '
+            error_msg += ','.join([str(pk) for pk in sorted(duplicate_items)])
+            raise ValidationError({'items': error_msg})
 
         return data
 
